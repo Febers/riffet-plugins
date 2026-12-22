@@ -70,29 +70,46 @@ function pathMatches(pathname: string, cookiePath: string): boolean {
   return cookiePath.endsWith('/') || pathname[cookiePath.length] === '/';
 }
 
+interface JarEntry extends StoredCookie {
+  name: string;
+}
+
+function cookieKey(name: string, domain: string, path: string, hostOnly: boolean): string {
+  return `${domain.toLowerCase()}\0${path || '/'}\0${hostOnly ? '1' : '0'}\0${name}`;
+}
+
 /**
- * Domain-, path-, Secure-, and expiry-scoped CookieJar.
- * Prevents leaking session cookies across domains or over plaintext HTTP.
+ * Domain-, path-, Secure-, and expiry-scoped CookieJar (RFC 6265 tuple-keyed).
+ * Prevents leaking session cookies across domains or over plaintext HTTP, and prevents
+ * host-scoped or tenant-domain cookies from clobbering primary region cookies.
  */
 export class CookieJar {
-  private readonly entries = new Map<string, StoredCookie>();
+  private readonly entries = new Map<string, JarEntry>();
+  private readonly defaultDomain: string;
 
   constructor(
     initial: Record<string, string> = {},
     defaultDomain = '',
     detailed?: Record<string, StoredCookie>,
   ) {
+    this.defaultDomain = defaultDomain.replace(/^\.+/, '').toLowerCase();
+    const seededNames = new Set<string>();
     if (detailed) {
       for (const [name, entry] of Object.entries(detailed)) {
-        if (name && entry?.value && entry.domain) this.entries.set(name, entry);
+        if (!name || !entry?.value || !entry.domain) continue;
+        const domain = entry.domain.replace(/^\.+/, '').toLowerCase();
+        const path = entry.path || '/';
+        const hostOnly = Boolean(entry.hostOnly);
+        this.entries.set(cookieKey(name, domain, path, hostOnly), { ...entry, name, domain, path, hostOnly });
+        seededNames.add(name);
       }
     }
-    const cleanDefault = defaultDomain.replace(/^\.+/, '').toLowerCase();
     for (const [name, value] of Object.entries(initial)) {
-      if (!name || !value || this.entries.has(name)) continue;
-      this.entries.set(name, {
+      if (!name || !value || seededNames.has(name)) continue;
+      this.entries.set(cookieKey(name, this.defaultDomain, '/', false), {
+        name,
         value,
-        domain: cleanDefault,
+        domain: this.defaultDomain,
         hostOnly: false,
         path: '/',
         secure: true,
@@ -149,22 +166,42 @@ export class CookieJar {
         }
       }
 
+      const key = cookieKey(name, domain, path, hostOnly);
       if (expired || !value) {
-        this.entries.delete(name);
+        this.entries.delete(key);
       } else {
-        this.entries.set(name, { value, domain, hostOnly, path, secure, ...(expiresAt !== undefined ? { expiresAt } : {}) });
+        this.entries.set(key, { name, value, domain, hostOnly, path, secure, ...(expiresAt !== undefined ? { expiresAt } : {}) });
       }
     }
   }
 
-  get(name: string): string {
-    const entry = this.entries.get(name);
-    if (!entry) return '';
-    if (entry.expiresAt !== undefined && entry.expiresAt <= Date.now()) {
-      this.entries.delete(name);
-      return '';
+  private pickPrimary(name: string): JarEntry | undefined {
+    const now = Date.now();
+    let best: JarEntry | undefined;
+    let bestRank = -1;
+    for (const [key, entry] of this.entries) {
+      if (entry.name !== name) continue;
+      if (entry.expiresAt !== undefined && entry.expiresAt <= now) {
+        this.entries.delete(key);
+        continue;
+      }
+      const rank = this.defaultDomain && entry.domain === this.defaultDomain && !entry.hostOnly
+        ? 3
+        : this.defaultDomain && (entry.domain === this.defaultDomain || entry.domain.endsWith(`.${this.defaultDomain}`))
+          ? 2
+          : !entry.hostOnly
+            ? 1
+            : 0;
+      if (rank >= bestRank) {
+        best = entry;
+        bestRank = rank;
+      }
     }
-    return entry.value;
+    return best;
+  }
+
+  get(name: string): string {
+    return this.pickPrimary(name)?.value ?? '';
   }
 
   has(name: string): boolean {
@@ -175,36 +212,42 @@ export class CookieJar {
     const url = new URL(targetUrl);
     const isHttps = url.protocol === 'https:';
     const now = Date.now();
-    const pairs: string[] = [];
-    for (const [name, entry] of this.entries) {
+    const matched: JarEntry[] = [];
+    for (const [key, entry] of this.entries) {
       if (entry.expiresAt !== undefined && entry.expiresAt <= now) {
-        this.entries.delete(name);
+        this.entries.delete(key);
         continue;
       }
       if (entry.secure && !isHttps) continue;
       if (!entry.domain || !domainMatches(url.hostname, entry)) continue;
       if (!pathMatches(url.pathname || '/', entry.path)) continue;
-      pairs.push(`${name}=${entry.value}`);
+      matched.push(entry);
     }
-    return pairs.join('; ');
+    matched.sort((a, b) => {
+      if (b.path.length !== a.path.length) return b.path.length - a.path.length;
+      if (a.hostOnly !== b.hostOnly) return a.hostOnly ? -1 : 1;
+      return b.domain.length - a.domain.length;
+    });
+    return matched.map(entry => `${entry.name}=${entry.value}`).join('; ');
   }
 
   toObject(): Record<string, string> {
-    const now = Date.now();
     const out: Record<string, string> = {};
-    for (const [name, entry] of this.entries) {
-      if (entry.expiresAt !== undefined && entry.expiresAt <= now) continue;
+    for (const [name, entry] of Object.entries(this.toDetailed())) {
       out[name] = entry.value;
     }
     return out;
   }
 
   toDetailed(): Record<string, StoredCookie> {
-    const now = Date.now();
+    const names = new Set<string>();
+    for (const entry of this.entries.values()) names.add(entry.name);
     const out: Record<string, StoredCookie> = {};
-    for (const [name, entry] of this.entries) {
-      if (entry.expiresAt !== undefined && entry.expiresAt <= now) continue;
-      out[name] = entry;
+    for (const name of names) {
+      const picked = this.pickPrimary(name);
+      if (!picked) continue;
+      const { name: _name, ...stored } = picked;
+      out[name] = stored;
     }
     return out;
   }
@@ -505,29 +548,73 @@ export async function validateCredentials(input: {
     jar,
     region,
   );
-  const account = accountFromUser(userFromPayload(await jsonObject(userResponse)));
+  const userPayload = userFromPayload(await jsonObject(userResponse));
+  const account = accountFromUser(userPayload);
   if (!account.userId) {
     throw new LarkAuthError('LARK_USER_ID_MISSING', '无法读取当前账号 user_id，登录未完成');
   }
 
-  // Enterprise tenants redirect messengerPageUrl to custom domains (e.g. *.larkoffice.com) and run a
-  // dual-domain SSO hop; isolate that jar so tenant-domain cookies never overwrite primary region cookies.
-  const pageJar = new CookieJar(jar.toObject(), region.domain, jar.toDetailed());
-  const pageResponse = await fetchWithRegionJar(
-    fetcher,
-    region.messengerPageUrl,
-    {
-      headers: { 'user-agent': WEB_USER_AGENT, accept: 'text/html,application/xhtml+xml' },
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    },
-    pageJar,
-    region,
-    12,
-  );
-  const html = await pageResponse.text();
-  const appKey = /appKey\s*:\s*["']([^"']+)["']/.exec(html)?.[1] ?? '';
-  const webAppId = /teaAppId["']?\s*:\s*["']?(\d+)/.exec(html)?.[1] ?? region.webAppId;
+  const candidateUrls: string[] = [region.messengerPageUrl];
+  const tenant = userPayload.tenant && typeof userPayload.tenant === 'object'
+    ? (userPayload.tenant as Record<string, unknown>)
+    : undefined;
+  const tenantFull = readString(tenant?.tenant_full_domain).trim();
+  const tenantShort = readString(tenant?.tenant_domain).trim();
+  for (const host of [
+    tenantFull,
+    ...(tenantShort && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(tenantShort)
+      ? region.authorizedDomains.map(base => `${tenantShort}.${base}`)
+      : []),
+  ]) {
+    if (!host) continue;
+    try {
+      const candidate = new URL(`https://${host}/next/messenger/`);
+      if (isAuthorizedRegionUrl(candidate, region) && !candidateUrls.includes(candidate.toString())) {
+        candidateUrls.push(candidate.toString());
+      }
+    } catch { /* ignore invalid tenant host */ }
+  }
+  const nextMessenger = `${region.webOrigin}/next/messenger/`;
+  if (!candidateUrls.includes(nextMessenger)) candidateUrls.push(nextMessenger);
+
+  // Enterprise tenants redirect messengerPageUrl to custom domains (e.g. *.feishu.cn / *.larkoffice.com) and run
+  // dual-domain SSO hops; isolate each probe jar so tenant-domain cookies never overwrite primary region cookies.
+  let appKey = '';
+  let webAppId = region.webAppId;
+  let lastPageError: unknown;
+  for (const candidateUrl of candidateUrls) {
+    const pageJar = new CookieJar(jar.toObject(), region.domain, jar.toDetailed());
+    try {
+      const pageResponse = await fetchWithRegionJar(
+        fetcher,
+        candidateUrl,
+        {
+          headers: { 'user-agent': WEB_USER_AGENT, accept: 'text/html,application/xhtml+xml' },
+          signal: AbortSignal.timeout(TIMEOUT_MS),
+        },
+        pageJar,
+        region,
+        12,
+      );
+      const html = await pageResponse.text();
+      const foundKey = /appKey\s*:\s*["']([^"']+)["']/.exec(html)?.[1] ?? '';
+      const foundWebAppId = /teaAppId["']?\s*:\s*["']?(\d+)/.exec(html)?.[1];
+      if (foundWebAppId) webAppId = foundWebAppId;
+      if (foundKey) {
+        appKey = foundKey;
+        break;
+      }
+    } catch (error) {
+      lastPageError = error;
+    }
+  }
+  if (!appKey && region.defaultAppKey) {
+    // Frontier ticket and user profile already verified the session; fall back to the public SaaS appKey when
+    // an enterprise tenant's messenger HTML enforces an interactive SSO redirect loop.
+    appKey = region.defaultAppKey;
+  }
   if (!appKey) {
+    if (lastPageError instanceof LarkAuthError) throw lastPageError;
     throw new LarkAuthError('LARK_APP_KEY_MISSING', '登录成功，但网页端 appKey 读取失败，请稍后重试或改用 Cookie 导入');
   }
 

@@ -479,4 +479,42 @@ describe('security and policy regressions from review', () => {
     assert.equal(creds.cookies.session, 'feishu-primary');
     assert.equal(creds.cookieEntries?.session?.domain, 'feishu.cn');
   });
+
+  it('keeps primary domain cookies intact when a subdomain clears or sets a host-scoped cookie, and falls back to defaultAppKey on tenant SSO redirect loops', async () => {
+    const jar = new CookieJar({ session: 'primary-sess' }, 'feishu.cn');
+    jar.absorb(
+      new Headers({ 'set-cookie': 'session=; Path=/; Max-Age=0; Secure' }),
+      'https://example.feishu.cn/accounts/page/login',
+    );
+    assert.equal(jar.get('session'), 'primary-sess');
+    assert.equal(jar.headerFor('https://login.feishu.cn/suite/passport/frontier_ticket/'), 'session=primary-sess');
+
+    jar.absorb(
+      new Headers({ 'set-cookie': 'session=tenant-only; Path=/; Secure' }),
+      'https://example.feishu.cn/messenger/',
+    );
+    assert.equal(jar.headerFor('https://login.feishu.cn/accounts/page/login'), 'session=primary-sess');
+    assert.equal(jar.headerFor('https://example.feishu.cn/messenger/'), 'session=tenant-only; session=primary-sess');
+
+    const fetcher: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('frontier_ticket')) return Response.json({ ticket: 'tkt-enterprise' });
+      if (url.includes('/accounts/web/user')) {
+        return Response.json({ data: { user: { id: '7123456', name: '示例用户', tenant: { tenant_full_domain: 'example.feishu.cn' } } } });
+      }
+      if (url.includes('/accounts/csrf')) return Response.json({ ok: true });
+      if (url.includes('/messenger') || url.includes('/accounts/page/login')) {
+        return new Response(null, { status: 302, headers: { location: 'https://example.feishu.cn/accounts/page/login' } });
+      }
+      throw new Error(`unexpected fetch url: ${url}`);
+    };
+
+    const creds = await validateCredentials({
+      region: 'feishu',
+      cookies: { session: 'primary-sess', passport_web_did: 'did-1', swp_csrf_token: 'csrf-1' },
+      fetcher,
+    });
+    assert.equal(creds.appKey, '5f45da0e6c7a17dcba80494ef0ab9b21');
+    assert.equal(creds.cookies.session, 'primary-sess');
+  });
 });

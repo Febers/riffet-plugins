@@ -6,6 +6,7 @@ export interface LarkRegion {
   domain: string;
   authorizedDomains: readonly string[];
   webAppId: string;
+  defaultAppKey?: string;
   locale: string;
   ticketUrl: string;
   apiHost: string;
@@ -24,6 +25,7 @@ function buildRegion(
   domain: string,
   authorizedDomains: readonly string[],
   locale: string,
+  defaultAppKey?: string,
 ): LarkRegion {
   const webOrigin = `https://open-dev.${domain}`;
   const apiHost = `https://internal-api-lark-api.${domain}`;
@@ -33,6 +35,7 @@ function buildRegion(
     domain,
     authorizedDomains,
     webAppId: '161471',
+    ...(defaultAppKey ? { defaultAppKey } : {}),
     locale,
     ticketUrl: `https://login.${domain}/suite/passport/frontier_ticket/`,
     apiHost,
@@ -47,7 +50,7 @@ function buildRegion(
 }
 
 export const LARK_REGIONS: Record<LarkRegionName, LarkRegion> = {
-  feishu: buildRegion('feishu', '飞书', 'feishu.cn', ['feishu.cn', 'larkoffice.com'], 'zh_CN'),
+  feishu: buildRegion('feishu', '飞书', 'feishu.cn', ['feishu.cn', 'larkoffice.com'], 'zh_CN', '5f45da0e6c7a17dcba80494ef0ab9b21'),
   lark: buildRegion('lark', 'Lark', 'larksuite.com', ['larksuite.com', 'larkenterprise.com'], 'en_US'),
 };
 
