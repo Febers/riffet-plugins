@@ -8,7 +8,7 @@ import { defaultExecutor, executionProjects, executorLabel, executorValue, membe
 import { sessionLabel, sessionOptions } from './session-options.js';
 import type { TwinStore } from './store.js';
 import {
-  DEFAULT_CUSTOM_PROMPT, DEFAULT_PROJECT_SETTING, MAX_TRIGGER_ROUTES, parseExecutor, parseListSetting, routePrefixKey, validateRoutePrefix,
+  DEFAULT_PROJECT_SETTING, MAX_TRIGGER_ROUTES, parseExecutor, parseListSetting, routePrefixKey, validateRoutePrefix,
   type ChatPolicy, type ChatPolicyOverride, type ExecutorTarget, type LarkChatSummary, type TriggerRoute, type TwinSettings,
 } from './types.js';
 
@@ -262,7 +262,7 @@ export function createTwinPage(
     }
     execution.push(
       choice('sessionStrategy', sessionLabel(say.zh), sessionOptions(say.zh)),
-      { kind: 'text', key: 'chat.customPrompt', label: say('自定义 Prompt', 'Custom prompt'), value: own.customPrompt ?? '', placeholder: global.customPrompt || DEFAULT_CUSTOM_PROMPT, multiline: true },
+      { kind: 'text', key: 'chat.customPrompt', label: say('自定义 Prompt', 'Custom prompt'), value: own.customPrompt ?? '', placeholder: global.customPrompt || say('可选，附加给执行者的额外要求', 'Optional extra instructions'), multiline: true },
     );
     const mentions: PluginPageItem[] = chat.chatType === 'group' ? [
       flag('triggerOnAtMe', say('被别人 @ 时拟草稿', 'Draft when mentioned')),
@@ -379,7 +379,7 @@ export function createTwinPage(
     }
     execution.push(
       { kind: 'choice', key: 'sessionStrategy', label: sessionLabel(say.zh), value: settings.sessionStrategy, options: sessionOptions(say.zh) },
-      { kind: 'text', key: 'customPrompt', label: say('自定义 Prompt', 'Custom prompt'), value: settings.customPrompt, placeholder: DEFAULT_CUSTOM_PROMPT, multiline: true },
+      { kind: 'text', key: 'customPrompt', label: say('自定义 Prompt', 'Custom prompt'), value: settings.customPrompt, placeholder: say('可选，附加给执行者的额外要求', 'Optional extra instructions'), multiline: true },
     );
     return {
       title: say('更多默认设置', 'More defaults'),

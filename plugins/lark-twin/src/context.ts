@@ -109,6 +109,7 @@ export function composeAgentPrompt(input: PromptContext & {
 
   const parts: string[] = [];
   if (custom) parts.push(`[替身要求]\n${custom}`);
+  else if (!input.triggeredByAtMe) parts.push('回复将直接发到飞书，请只输出最终正文。');
   if (contextBlock) parts.push(contextBlock);
   parts.push(`[本人指令]\n${prompt}`);
   return parts.join('\n\n');

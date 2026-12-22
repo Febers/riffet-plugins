@@ -183,6 +183,17 @@ describe('custom prompt and untrusted context composition', () => {
     assert.match(wrapped, /\[2026-11-26 19:00 张三\]: 方案 A 延迟低但内存高/);
     assert.doesNotMatch(wrapped, /!ai 总结一下/);
     assert.match(wrapped, /\[本人指令\]\n总结一下$/);
+
+    const minimal = composeAgentPrompt({
+      prompt: '查下状态',
+      chatName: '架构群',
+      chatType: 'group',
+      triggerMessageId: 'om_2',
+      recentMessages: [],
+      limit: 10,
+    });
+    assert.doesNotMatch(minimal, /\[替身要求\]/);
+    assert.equal(minimal, '回复将直接发到飞书，请只输出最终正文。\n\n[本人指令]\n查下状态');
   });
 
   it('uses available context for an empty instruction and preserves it in custom templates', () => {
