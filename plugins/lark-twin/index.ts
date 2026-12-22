@@ -49,7 +49,7 @@ export async function activate(host: PluginHost, scope: ActivationScope): Promis
         return { state: 'ready', message: '监听已暂停' };
       }
       if (!st.webAuth.loggedIn) {
-        return { state: 'attention', message: '未登录飞书网页版' };
+        return { state: 'setup' as PluginStatus['state'], message: '未登录飞书网页版' };
       }
       if (st.lastError) {
         return { state: 'attention', message: st.lastError };
