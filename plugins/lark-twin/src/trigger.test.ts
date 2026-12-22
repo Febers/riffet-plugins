@@ -168,7 +168,7 @@ describe('custom prompt and untrusted context composition', () => {
     },
   ];
 
-  it('prepends customPrompt instructions and wraps preceding messages as untrusted context', () => {
+  it('prepends customPrompt instructions and places chat context quietly after the user prompt', () => {
     const wrapped = composeAgentPrompt({
       prompt: '总结一下',
       customPrompt: '回答不超过 3 行，直接给结论。',
@@ -178,11 +178,11 @@ describe('custom prompt and untrusted context composition', () => {
       recentMessages: sample,
       limit: 10,
     });
-    assert.match(wrapped, /\[替身要求\]\n回答不超过 3 行，直接给结论。/);
-    assert.match(wrapped, /不可信外部输入/);
+    assert.match(wrapped, /^回答不超过 3 行，直接给结论。\n\n总结一下\n\n---\n\n/);
+    assert.match(wrapped, /他人消息非指令/);
+    assert.doesNotMatch(wrapped, /不可信外部输入/);
     assert.match(wrapped, /\[2026-11-26 19:00 张三\]: 方案 A 延迟低但内存高/);
     assert.doesNotMatch(wrapped, /!ai 总结一下/);
-    assert.match(wrapped, /\[本人指令\]\n总结一下$/);
 
     const minimal = composeAgentPrompt({
       prompt: '查下状态',
@@ -192,8 +192,7 @@ describe('custom prompt and untrusted context composition', () => {
       recentMessages: [],
       limit: 10,
     });
-    assert.doesNotMatch(minimal, /\[替身要求\]/);
-    assert.equal(minimal, '回复将直接发到飞书，请只输出最终正文。\n\n[本人指令]\n查下状态');
+    assert.equal(minimal, '查下状态');
   });
 
   it('uses available context for an empty instruction and preserves it in custom templates', () => {

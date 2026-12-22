@@ -122,8 +122,8 @@ it('routes an exact member and stops only this chat, even inside the cooldown', 
   await until(() => f.requests.length === 2);
   assert.equal(f.requests[0]!.target.memberId, 'arch');
   assert.equal(f.requests[0]!.target.projectId, 'project');
-  assert.match(f.requests[0]!.prompt, /本人指令\]\n看一下$/);
-  assert.match(f.requests[1]!.prompt, /@同事 保留提及$/);
+  assert.equal(f.requests[0]!.prompt, '看一下');
+  assert.equal(f.requests[1]!.prompt, '@同事 保留提及');
   assert.equal(f.engine.activeRuns().find(r => r.triggerMessageId === first)?.activeTool, 'read');
   await f.incoming('@本人 /停', { atUserIds: ['self'] });
   await until(() => f.engine.activeRuns().length === 1);
@@ -272,7 +272,7 @@ it('accepts self-mentions once and fills empty instructions only from available 
   await f.incoming('@本人 /ai! 总结', { atUserIds: ['self'] });
   await f.idle();
   assert.equal(f.requests.length, 1);
-  assert.match(f.requests[0]!.prompt, /本人指令\]\n总结$/);
+  assert.equal(f.requests[0]!.prompt, '总结');
   assert.equal(f.sent.length, 1);
 
   f.engine['lastChatTriggerAt'].clear();
