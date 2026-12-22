@@ -1,7 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { PluginAgentBackendSummary, PluginHost } from '@riffet/plugin-api';
-import { createBackendCache } from './page-executor.js';
+import { createBackendCache, executorValue } from './page-executor.js';
+
+test('executorValue preserves member model override when present', () => {
+  assert.equal(executorValue({ memberId: 'dev' }), JSON.stringify({ memberId: 'dev' }));
+  assert.equal(
+    executorValue({ memberId: 'dev', backendId: 'claude', profileId: 'p1', model: 'opus-4.8' }),
+    JSON.stringify({ memberId: 'dev', backendId: 'claude', profileId: 'p1', model: 'opus-4.8' }),
+  );
+  assert.equal(
+    executorValue({ backendId: 'codex', model: 'gpt-5' }),
+    JSON.stringify({ backendId: 'codex', model: 'gpt-5' }),
+  );
+});
 
 test('createBackendCache falls back on slow cold fetch and serves cached items once ready', async () => {
   let resolveList!: (items: PluginAgentBackendSummary[]) => void;

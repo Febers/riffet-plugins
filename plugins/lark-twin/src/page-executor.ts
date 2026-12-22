@@ -19,12 +19,23 @@ export function defaultExecutor(executor: ExecutorTarget, type: ExecutorType, ca
 export function executorValue(executor?: ExecutorTarget): string {
   if (!executor) return '';
   const { memberId, backendId, profileId, model } = executor;
-  if (memberId) return memberId.length <= 128 ? JSON.stringify({ memberId }) : '';
-  if (!backendId || backendId.length > 64) return '';
+  const validBackend = backendId && backendId.length <= 64 ? backendId : undefined;
+  if (memberId) {
+    if (memberId.length > 128) return '';
+    return JSON.stringify({
+      memberId,
+      ...(validBackend ? {
+        backendId: validBackend,
+        ...(profileId ? { profileId: profileId.slice(0, 128) } : {}),
+        ...(model ? { model: model.slice(0, 256) } : {}),
+      } : {}),
+    });
+  }
+  if (!validBackend) return '';
   return JSON.stringify({
-    backendId,
-    profileId: profileId?.slice(0, 128),
-    model: model?.slice(0, 256),
+    backendId: validBackend,
+    ...(profileId ? { profileId: profileId.slice(0, 128) } : {}),
+    ...(model ? { model: model.slice(0, 256) } : {}),
   });
 }
 
