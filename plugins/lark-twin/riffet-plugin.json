@@ -2,7 +2,7 @@
   "id": "febers.lark-twin",
   "vendor": "febers",
   "name": "lark-twin",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "icon": { "svg": "assets/feishu.svg" },
   "apiVersion": 1,
   "defaultEnabled": "auto",

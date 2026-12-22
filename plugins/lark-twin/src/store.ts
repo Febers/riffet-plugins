@@ -2,8 +2,8 @@ import { appendFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { matchesChatList } from './guard.js';
-import { isStreamMode, normalizeExecutorTarget } from './types.js';
-import type { AuditEntry, ChatPolicyOverride, DeliveryMode, LarkChatSummary, PendingDraft, TwinSettings } from './types.js';
+import { isStreamMode, MAX_TRIGGER_ROUTES, normalizeExecutorTarget, normalizeTriggerRoutes, routePrefixKey } from './types.js';
+import type { AuditEntry, ChatPolicyOverride, DeliveryMode, LarkChatSummary, PendingDraft, TriggerRoute, TwinSettings } from './types.js';
 
 interface PersistedState {
   version: 3;
@@ -14,6 +14,7 @@ interface PersistedState {
   recentChats: LarkChatSummary[];
   threadSessions: Record<string, string>;
   chatPolicies: Record<string, ChatPolicyOverride>;
+  routes?: TriggerRoute[];
   chatNames?: Record<string, string>;
   chatAliases?: Record<string, string>;
   chatNameHistory?: Record<string, string[]>;
@@ -78,6 +79,10 @@ function normalizeChatPolicy(value: unknown): ChatPolicyOverride {
     const entries = input[key];
     if (Array.isArray(entries) && entries.every(item => typeof item === 'string')) policy[key] = uniqueTrimmed(entries);
   }
+  if (Array.isArray(input.routes)) {
+    const routes = normalizeTriggerRoutes(input.routes);
+    if (routes.length) policy.routes = routes;
+  }
   return policy;
 }
 
@@ -94,6 +99,7 @@ export class TwinStore {
   /** Past display names per chat ID, so a rename does not break the ID/name bridge. */
   private readonly chatNameHistoryMap = new Map<string, string[]>();
   private readonly chatPoliciesMap = new Map<string, ChatPolicyOverride>();
+  private globalRoutesList: TriggerRoute[] = [];
   /** Retains legacy wildcard/keyword behavior and draft precedence after migration. */
   private readonly legacyChatRules = new Set<string>();
   private recentChatsList: LarkChatSummary[] = [];
@@ -132,6 +138,9 @@ export class TwinStore {
       }
       if (Array.isArray(parsed.allowedChats)) {
         this.allowedChatsList = uniqueTrimmed(parsed.allowedChats.filter((v): v is string => typeof v === 'string'));
+      }
+      if (Array.isArray(parsed.routes)) {
+        this.globalRoutesList = normalizeTriggerRoutes(parsed.routes);
       }
       if (parsed.version === 3) {
         for (const [key, value] of Object.entries(parsed.chatPolicies ?? {})) {
@@ -202,6 +211,35 @@ export class TwinStore {
 
   allowedChats(): string[] {
     return [...(this.allowedChatsList ?? [])];
+  }
+
+  getRoutes(): TriggerRoute[] {
+    return this.globalRoutesList.map(route => ({ prefix: route.prefix, executor: { ...route.executor } }));
+  }
+
+  upsertRoute(route: TriggerRoute): void {
+    const key = routePrefixKey(route.prefix);
+    const next = this.globalRoutesList.filter(item => routePrefixKey(item.prefix) !== key);
+    if (next.length >= MAX_TRIGGER_ROUTES) return;
+    const existingIndex = this.globalRoutesList.findIndex(item => routePrefixKey(item.prefix) === key);
+    const entry: TriggerRoute = { prefix: route.prefix.trim(), executor: { ...route.executor } };
+    if (existingIndex >= 0) {
+      const updated = [...this.globalRoutesList];
+      updated[existingIndex] = entry;
+      this.globalRoutesList = updated;
+    } else {
+      this.globalRoutesList = [...this.globalRoutesList, entry];
+    }
+    this.saveViewChange();
+  }
+
+  removeRoute(prefix: string): boolean {
+    const key = routePrefixKey(prefix);
+    const next = this.globalRoutesList.filter(item => routePrefixKey(item.prefix) !== key);
+    if (next.length === this.globalRoutesList.length) return false;
+    this.globalRoutesList = next;
+    this.saveViewChange();
+    return true;
   }
 
   autoSendChats(): string[] {
@@ -682,6 +720,7 @@ export class TwinStore {
       recentChats: this.recentChatsList,
       threadSessions: Object.fromEntries(this.threadSessionsMap),
       chatPolicies: Object.fromEntries(this.chatPoliciesMap),
+      ...(this.globalRoutesList.length ? { routes: this.globalRoutesList } : {}),
       ...(this.chatNamesMap.size ? { chatNames: Object.fromEntries(this.chatNamesMap) } : {}),
       ...(this.chatAliasesMap.size ? { chatAliases: Object.fromEntries(this.chatAliasesMap) } : {}),
       ...(this.chatNameHistoryMap.size ? { chatNameHistory: Object.fromEntries(this.chatNameHistoryMap) } : {}),

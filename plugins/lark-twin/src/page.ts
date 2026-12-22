@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type {
   PluginAgentBackendSummary, PluginHost, PluginPage, PluginPageItem, PluginPageOption, PluginPageProvider, PluginPageSection,
 } from '@riffet/plugin-api';
@@ -7,16 +8,19 @@ import { defaultExecutor, executionProjects, executorLabel, executorValue, membe
 import { sessionLabel, sessionOptions } from './session-options.js';
 import type { TwinStore } from './store.js';
 import {
-  DEFAULT_CUSTOM_PROMPT, DEFAULT_PROJECT_SETTING, parseExecutor, parseListSetting, type ChatPolicy, type ChatPolicyOverride, type ExecutorTarget,
-  type LarkChatSummary, type TwinSettings,
+  DEFAULT_CUSTOM_PROMPT, DEFAULT_PROJECT_SETTING, MAX_TRIGGER_ROUTES, parseExecutor, parseListSetting, routePrefixKey, validateRoutePrefix,
+  type ChatPolicy, type ChatPolicyOverride, type ExecutorTarget, type LarkChatSummary, type TriggerRoute, type TwinSettings,
 } from './types.js';
 
 const CHAT = 'chat/';
+const CHAT_ROUTES = 'chat-routes/';
 const DRAFT = 'draft/';
 const CHATS = 'chats';
 const HISTORY = 'history';
 const DEFAULTS = 'settings/defaults';
+const ROUTES = 'routes';
 const CONTEXT_MAX = 30;
+const routeHash = (prefix: string) => createHash('sha256').update(routePrefixKey(prefix)).digest('hex').slice(0, 12);
 
 type Say = ((zh: string, en: string) => string) & { zh: boolean };
 function sayer(locale: string): Say {
@@ -57,12 +61,13 @@ function chatKind(chat: Pick<ConsoleChat, 'chatType' | 'chatMode' | 'ruleKind'>,
 }
 
 /** What a chat follows when it sets nothing of its own. */
-function globalPolicy(settings: TwinSettings, chat: Pick<LarkChatSummary, 'chatType'>): ChatPolicy {
+function globalPolicy(settings: TwinSettings, chat: Pick<LarkChatSummary, 'chatType'>, routes: TriggerRoute[]): ChatPolicy {
   return {
     delivery: chat.chatType === 'p2p' && settings.directMessageAutoSend ? 'auto' : settings.defaultDelivery,
     streamMode: settings.streamMode, executor: settings.executor, executorType: settings.executorType,
     sessionStrategy: settings.sessionStrategy, customPrompt: settings.customPrompt, replyStyle: settings.replyStyle,
     replySignature: settings.replySignature, contextMessages: settings.contextMessages, prefixes: settings.prefixes,
+    routes,
     triggerOnAtMe: settings.triggerOnAtMe, triggerOnSelfMention: settings.triggerOnSelfMention, atMeAllowedSenders: settings.atMeAllowedSenders,
   };
 }
@@ -193,6 +198,7 @@ export function createTwinPage(
       ],
     });
 
+    const globalRoutes = store.getRoutes();
     sections.push({
       id: 'defaults', title: say('默认规则', 'Defaults'),
       items: [
@@ -200,6 +206,7 @@ export function createTwinPage(
         { kind: 'choice', key: 'defaultDelivery', label: say('群聊发送方式', 'Group delivery'), value: settings.defaultDelivery, options: deliveryOptions(say) },
         { kind: 'toggle', key: 'directMessageAutoSend', label: say('私聊直发', 'Send DMs directly'), on: settings.directMessageAutoSend },
         { kind: 'list', key: 'prefixes', label: say('触发前缀', 'Prefixes'), values: settings.prefixes, placeholder: '/ai' },
+        { kind: 'link', id: 'routes', label: say('触发路由', 'Trigger routes'), ...(globalRoutes.length ? { value: String(globalRoutes.length) } : {}), page: ROUTES },
         { kind: 'link', id: 'more-defaults', label: say('更多默认设置', 'More defaults'), page: DEFAULTS },
         { kind: 'link', id: 'history', label: say('记录', 'History'), page: HISTORY },
       ],
@@ -218,7 +225,7 @@ export function createTwinPage(
 
     const catalog = await executorCatalog();
     const own = chat.override ?? {};
-    const global = globalPolicy(settings, chat);
+    const global = globalPolicy(settings, chat, store.getRoutes());
     const follow = (label: string) => `${say('跟随全局', 'Global')} · ${label}`;
     const choice = (key: 'delivery' | 'replyStyle' | 'streamMode' | 'sessionStrategy', label: string, options: PluginPageOption[]): PluginPageItem => ({
       kind: 'choice', key: `chat.${key}`, label, value: own[key] ?? '',
@@ -272,6 +279,7 @@ export function createTwinPage(
       ] },
       { id: 'triggers', title: say('触发', 'Triggers'), items: [
         { kind: 'list', key: 'chat.prefixes', label: say('触发前缀', 'Prefixes'), values: own.prefixes ?? [], placeholder: global.prefixes.join(', ') },
+        { kind: 'link', id: 'chat-routes', label: say('触发路由', 'Trigger routes'), ...(own.routes?.length ? { value: String(own.routes.length) } : global.routes.length ? { value: say(`跟随全局 · ${global.routes.length}`, `Global · ${global.routes.length}`) } : {}), page: CHAT_ROUTES + encodeURIComponent(chat.chatKey) },
         { kind: 'text', key: 'chat.contextMessages', label: say('附带的聊天记录', 'Chat history included'), value: own.contextMessages === undefined ? '' : String(own.contextMessages), placeholder: say(`${global.contextMessages} 条`, `${global.contextMessages} messages`) },
         ...mentions,
         flag('triggerOnSelfMention', say('自己 @ 自己时触发', 'Trigger on self-mention')),
@@ -437,6 +445,100 @@ export function createTwinPage(
     }
   }
 
+  function routeSection(
+    route: TriggerRoute,
+    catalog: ExecutorCatalog,
+    settings: TwinSettings,
+    say: Say,
+    options: { keyPrefix: string; inherited?: boolean; deleteAction?: { action: string; item: string; label: string } },
+  ): PluginPageSection {
+    const hash = routeHash(route.prefix);
+    const chosen = defaultExecutor(route.executor, route.executor.memberId ? 'member' : 'agent', catalog);
+    const projects = executionProjects(catalog, chosen);
+    const member = catalog.members.find(item => item.id === chosen.memberId);
+    const globalProject = catalog.projects.find(project => project.id === settings.projectId)?.name;
+    const pickerProject = route.executor.projectId || projects[0]?.id;
+    const items: PluginPageItem[] = [{
+      kind: 'agent',
+      key: `${options.keyPrefix}.${hash}.executor`,
+      label: say('执行者', 'Runs on'),
+      includeMembers: true,
+      value: executorValue(route.executor),
+      placeholder: say('选择成员或 Agent', 'Choose a member or Agent'),
+      ...(pickerProject ? { projectId: pickerProject } : {}),
+    }];
+    if (!options.inherited && (!chosen.memberId || member?.scope === 'project')) {
+      items.push({
+        kind: 'choice',
+        key: `${options.keyPrefix}.${hash}.project`,
+        label: say('项目', 'Project'),
+        value: route.executor.projectId ?? '',
+        options: [{ value: '', label: `${say('跟随默认', 'Default')} · ${globalProject ?? say('默认项目', 'Default project')}` }, ...projectOptions(projects, '').slice(1)],
+      });
+    }
+    if (options.deleteAction) {
+      items.push({
+        kind: 'buttons',
+        buttons: [{
+          action: options.deleteAction.action,
+          item: options.deleteAction.item,
+          label: options.deleteAction.label,
+          destructive: true,
+        }],
+      });
+    }
+    return {
+      id: `${options.keyPrefix}-${hash}`,
+      title: options.inherited ? `${route.prefix} · ${say('跟随全局', 'Global')}` : route.prefix,
+      items,
+    };
+  }
+
+  async function routesPage(settings: TwinSettings, say: Say): Promise<PluginPage> {
+    const catalog = await executorCatalog();
+    const routes = store.getRoutes();
+    return {
+      title: say('触发路由', 'Trigger routes'),
+      sections: [
+        { id: 'add', items: [{ kind: 'text', key: 'routes.add', label: say('添加触发前缀', 'Add trigger prefix'), placeholder: '/dev' }] },
+        ...routes.map(route => routeSection(route, catalog, settings, say, {
+          keyPrefix: 'route',
+          deleteAction: { action: 'route-delete', item: route.prefix, label: say('删除路由', 'Delete route') },
+        })),
+      ],
+    };
+  }
+
+  async function chatRoutesPage(chat: ConsoleChat, settings: TwinSettings, say: Say): Promise<PluginPage> {
+    const catalog = await executorCatalog();
+    const ownRoutes = chat.override?.routes ?? [];
+    const ownKeys = new Set(ownRoutes.map(route => routePrefixKey(route.prefix)));
+    const inheritedRoutes = store.getRoutes().filter(route => !ownKeys.has(routePrefixKey(route.prefix)));
+    return {
+      title: `${chat.name} · ${say('触发路由', 'Trigger routes')}`,
+      sections: [
+        { id: 'add', items: [{ kind: 'text', key: 'chat-routes.add', label: say('添加本群触发前缀', 'Add chat trigger prefix'), placeholder: '/dev' }] },
+        ...ownRoutes.map(route => routeSection(route, catalog, settings, say, {
+          keyPrefix: 'chat-route',
+          deleteAction: {
+            action: 'chat-route-delete',
+            item: JSON.stringify([chat.chatKey, route.prefix]),
+            label: store.getRoutes().some(item => routePrefixKey(item.prefix) === routePrefixKey(route.prefix))
+              ? say('恢复全局', 'Reset to global') : say('删除路由', 'Delete route'),
+          },
+        })),
+        ...inheritedRoutes.map(route => routeSection(route, catalog, settings, say, { keyPrefix: 'chat-route', inherited: true })),
+      ],
+    };
+  }
+
+  function chatRoutesTarget(path: string | undefined, settings: TwinSettings): ConsoleChat | undefined {
+    if (!path?.startsWith(CHAT_ROUTES)) return undefined;
+    let key: string;
+    try { key = decodeURIComponent(path.slice(CHAT_ROUTES.length)); } catch { return undefined; }
+    return chats(settings).find(chat => chat.chatKey === key);
+  }
+
   const gone = (say: Say) => host.error('LARK_TWIN_PAGE_GONE', say('这一页已不存在', 'This page is gone'), 404);
 
   return {
@@ -448,7 +550,10 @@ export function createTwinPage(
       if (path === CHATS) return chatsPage(settings, say);
       if (path === HISTORY) return historyPage(say);
       if (path === DEFAULTS) return defaultsPage(settings, say);
+      if (path === ROUTES) return routesPage(settings, say);
       if (path.startsWith(DRAFT)) return draftPage(path.slice(DRAFT.length), say);
+      const chatRoutes = chatRoutesTarget(path, settings);
+      if (chatRoutes) return chatRoutesPage(chatRoutes, settings, say);
       const chat = chatAt(path, settings);
       if (chat) return chatPage(chat, settings, say);
       return { sections: [{ id: 'gone', items: [{ kind: 'row', id: 'gone', label: say('这一页已不存在', 'This page is gone') }] }] };
@@ -456,6 +561,85 @@ export function createTwinPage(
 
     async set({ locale, path }, key, value) {
       const say = sayer(locale);
+      if (path === ROUTES) {
+        if (key === 'routes.add') {
+          const checked = validateRoutePrefix(value ?? '');
+          if (!checked.ok) throw host.error('LARK_TWIN_ROUTE_INVALID', say(checked.zh, checked.en), 400);
+          const routes = store.getRoutes();
+          if (routes.some(item => routePrefixKey(item.prefix) === routePrefixKey(checked.prefix))) {
+            throw host.error('LARK_TWIN_ROUTE_DUPLICATE', say(`前缀 ${checked.prefix} 已存在`, `Prefix ${checked.prefix} already exists`), 400);
+          }
+          if (routes.length >= MAX_TRIGGER_ROUTES) {
+            throw host.error('LARK_TWIN_ROUTE_LIMIT', say(`最多配置 ${MAX_TRIGGER_ROUTES} 条触发路由`, `At most ${MAX_TRIGGER_ROUTES} trigger routes are supported`), 400);
+          }
+          store.upsertRoute({ prefix: checked.prefix, executor: {} });
+          await store.flush();
+          return { message: say(`已添加路由 ${checked.prefix}`, `Added route ${checked.prefix}`) };
+        }
+        const match = /^route\.([a-f0-9]{12})\.(executor|project)$/.exec(key);
+        if (!match) throw gone(say);
+        const [, hash, field] = match;
+        const target = store.getRoutes().find(item => routeHash(item.prefix) === hash);
+        if (!target) throw gone(say);
+        if (field === 'executor') {
+          const picked = parseExecutor((value ?? '').trim());
+          const nextExecutor: ExecutorTarget = picked
+            ? { ...picked, ...(target.executor.projectId ? { projectId: target.executor.projectId } : {}) }
+            : (target.executor.projectId ? { projectId: target.executor.projectId } : {});
+          store.upsertRoute({ prefix: target.prefix, executor: nextExecutor });
+        } else {
+          const projectId = (value ?? '').trim() || undefined;
+          const nextExecutor: ExecutorTarget = { ...target.executor, ...(projectId ? { projectId } : {}) };
+          if (!projectId) delete nextExecutor.projectId;
+          store.upsertRoute({ prefix: target.prefix, executor: nextExecutor });
+        }
+        await store.flush();
+        return;
+      }
+      if (path?.startsWith(CHAT_ROUTES)) {
+        const chat = chatRoutesTarget(path, engine.settings());
+        if (!chat) throw gone(say);
+        const currentOwn = [...(chat.override?.routes ?? [])];
+        if (key === 'chat-routes.add') {
+          const checked = validateRoutePrefix(value ?? '');
+          if (!checked.ok) throw host.error('LARK_TWIN_ROUTE_INVALID', say(checked.zh, checked.en), 400);
+          if (currentOwn.some(item => routePrefixKey(item.prefix) === routePrefixKey(checked.prefix))) {
+            throw host.error('LARK_TWIN_ROUTE_DUPLICATE', say(`前缀 ${checked.prefix} 已存在`, `Prefix ${checked.prefix} already exists`), 400);
+          }
+          if (currentOwn.length >= MAX_TRIGGER_ROUTES) {
+            throw host.error('LARK_TWIN_ROUTE_LIMIT', say(`最多配置 ${MAX_TRIGGER_ROUTES} 条触发路由`, `At most ${MAX_TRIGGER_ROUTES} trigger routes are supported`), 400);
+          }
+          store.patchChatPolicy(findChat(store, chat.chatKey), { routes: [...currentOwn, { prefix: checked.prefix, executor: {} }] });
+          await store.flush();
+          return { message: say(`已添加本群路由 ${checked.prefix}`, `Added chat route ${checked.prefix}`) };
+        }
+        const match = /^chat-route\.([a-f0-9]{12})\.(executor|project)$/.exec(key);
+        if (!match) throw gone(say);
+        const [, hash, field] = match;
+        const allCandidates = [...currentOwn, ...store.getRoutes()];
+        const found = allCandidates.find(item => routeHash(item.prefix) === hash);
+        if (!found) throw gone(say);
+        const prefixKey = routePrefixKey(found.prefix);
+        const existingIndex = currentOwn.findIndex(item => routePrefixKey(item.prefix) === prefixKey);
+        const base = existingIndex >= 0 ? currentOwn[existingIndex]! : { prefix: found.prefix, executor: { ...found.executor } };
+        let nextExecutor: ExecutorTarget;
+        if (field === 'executor') {
+          const picked = parseExecutor((value ?? '').trim());
+          nextExecutor = picked
+            ? { ...picked, ...(base.executor.projectId ? { projectId: base.executor.projectId } : {}) }
+            : (base.executor.projectId ? { projectId: base.executor.projectId } : {});
+        } else {
+          const projectId = (value ?? '').trim() || undefined;
+          nextExecutor = { ...base.executor, ...(projectId ? { projectId } : {}) };
+          if (!projectId) delete nextExecutor.projectId;
+        }
+        const updated: TriggerRoute = { prefix: base.prefix, executor: nextExecutor };
+        if (existingIndex >= 0) currentOwn[existingIndex] = updated;
+        else currentOwn.push(updated);
+        store.patchChatPolicy(findChat(store, chat.chatKey), { routes: currentOwn });
+        await store.flush();
+        return;
+      }
       if (path === CHATS && key === 'chats.add') {
         const rule = (value ?? '').trim();
         if (!rule) return;
@@ -502,6 +686,27 @@ export function createTwinPage(
       }
       if (action === 'chat-reset' && item) {
         store.clearChatPolicy(findChat(store, item));
+        await store.flush();
+        return;
+      }
+      if (action === 'route-delete' && item) {
+        store.removeRoute(item);
+        await store.flush();
+        return;
+      }
+      if (action === 'chat-route-delete' && item) {
+        let chatKey: string;
+        let prefix: string;
+        try {
+          [chatKey, prefix] = JSON.parse(item) as [string, string];
+        } catch {
+          return;
+        }
+        const chat = findChat(store, chatKey);
+        const existing = store.getChatPolicy(chat)?.routes ?? [];
+        const targetKey = routePrefixKey(prefix);
+        const next = existing.filter(route => routePrefixKey(route.prefix) !== targetKey);
+        store.patchChatPolicy(chat, { routes: next.length ? next : undefined });
         await store.flush();
         return;
       }

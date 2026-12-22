@@ -23,6 +23,7 @@ import { ThreadProgressDelivery, isThreadUnsupported } from './thread-progress.j
 import { StreamingReply } from './streaming.js';
 import { parseSelfTrigger, resolveMemberRoute } from './trigger.js';
 import {
+  findTriggerRoute,
   resolveTwinSettings,
   type ChatPolicy,
   type DeliveryMode,
@@ -31,6 +32,7 @@ import {
   type PendingDraft,
   type ReplyStyle,
   type SelfIdentity,
+  type TriggerRoute,
   type TwinSettings,
   type WebRegion,
 } from './types.js';
@@ -106,6 +108,7 @@ interface Turn {
   prompt: string;
   override?: DeliveryMode;
   triggeredByAtMe: boolean;
+  matchedRoute?: TriggerRoute;
   policy: ChatPolicy;
   accountId: string;
   region: WebRegion;
@@ -680,12 +683,22 @@ export class TwinEngine {
       if (!sender.id || sender.senderType !== 'user' || sender.isAgent) return;
       if (policy.atMeAllowedSenders.length && !policy.atMeAllowedSenders.some(id => id === sender.id || id === sender.name)) return;
     }
-    const parsed = triggeredByAtMe ? { prompt: message.text.trim(), override: undefined }
-      : parseSelfTrigger(message, policy.prefixes, accountId, policy.triggerOnSelfMention);
+    const effectivePrefixes = [...policy.prefixes, ...policy.routes.map(route => route.prefix)];
+    const parsed = triggeredByAtMe ? { prefix: '', prompt: message.text.trim(), override: undefined }
+      : parseSelfTrigger(message, effectivePrefixes, accountId, policy.triggerOnSelfMention);
     if (!parsed || (triggeredByAtMe && !parsed.prompt)) return;
 
+    const matchedRoute = !triggeredByAtMe && parsed.prefix ? findTriggerRoute(parsed.prefix, policy.routes) : undefined;
+    const effectivePolicy: ChatPolicy = matchedRoute
+      ? {
+        ...policy,
+        executor: { ...(policy.executor.projectId ? { projectId: policy.executor.projectId } : {}), ...matchedRoute.executor },
+        executorType: matchedRoute.executor.memberId ? 'member' : matchedRoute.executor.backendId ? 'agent' : policy.executorType,
+      }
+      : policy;
+
     const owner = JSON.stringify([region, accountId, chat.chatId]);
-    const address = policy.sessionStrategy === 'per-chat' ? 'chat' : (message.rootMessageId || message.threadId || message.messageId);
+    const address = effectivePolicy.sessionStrategy === 'per-chat' ? 'chat' : (message.rootMessageId || message.threadId || message.messageId);
     const binding = `${accountId}:${chat.chatId}:${address}`;
     const control = triggeredByAtMe ? '' : parsed.prompt.toLowerCase();
     if (control === '/stop' || control === '/new') {
@@ -694,7 +707,19 @@ export class TwinEngine {
         if (control === '/stop') run.view.abort();
         else if (run.binding === binding) run.saveBinding = false;
       }
-      if (control === '/new') this.store.deleteThreadSessionBindings(binding);
+      if (control === '/new') {
+        if (matchedRoute) {
+          const resolved = await this.resolveExecutionTarget(effectivePolicy, chat).catch(() => undefined);
+          if (resolved) {
+            const identity = [resolved.target.memberId, resolved.target.backendId, resolved.target.profileId, resolved.target.model, resolved.target.projectId];
+            this.store.deleteThreadSession(`${binding}:executor:${createHash('sha256').update(JSON.stringify(identity)).digest('hex')}`);
+          } else {
+            this.store.deleteThreadSessionBindings(binding);
+          }
+        } else {
+          this.store.deleteThreadSessionBindings(binding);
+        }
+      }
       await this.markReactionDone(message.messageId, accountId, region);
       return;
     }
@@ -708,7 +733,10 @@ export class TwinEngine {
       }
       this.lastChatTriggerAt.set(owner, now);
     }
-    const turn: Turn = { chat, message, accountId, region, recentMessages, policy, binding, triggeredByAtMe, ...parsed };
+    const turn: Turn = {
+      chat, message, accountId, region, recentMessages, policy: effectivePolicy, binding, triggeredByAtMe,
+      ...(matchedRoute ? { matchedRoute } : {}), ...parsed,
+    };
     const task = this.executeTrigger(turn, owner, control === '/status', now);
     this.tasks.add(task);
     void task.finally(() => this.tasks.delete(task)).catch(error => this.host.logger?.warn(String(error)));
@@ -962,7 +990,7 @@ export class TwinEngine {
       const transport = await bound();
       signal.throwIfAborted();
       const agents = this.host.agents;
-      const route = !turn.triggeredByAtMe && !statusOnly && turn.prompt.startsWith('@')
+      const route = !turn.triggeredByAtMe && !turn.matchedRoute && !statusOnly && turn.prompt.startsWith('@')
         ? resolveMemberRoute(turn.prompt, agents?.listMembers() ?? []) : { prompt: turn.prompt };
       if (statusOnly) {
         const configured = policy.executor;
@@ -1020,7 +1048,7 @@ export class TwinEngine {
             } : undefined,
           });
         }
-        const result = await this.runAgent(turn, record, resolved, Boolean(route.memberId), composed, signal, p => {
+        const result = await this.runAgent(turn, record, resolved, Boolean(route.memberId || turn.matchedRoute), composed, signal, p => {
           view.status = p.status;
           view.activeTool = p.activeTool;
           view.answerPreview = scanSensitiveContent(p.answer).length ? '疑似敏感凭据，已隐藏预览' : p.answer.slice(0, 160);

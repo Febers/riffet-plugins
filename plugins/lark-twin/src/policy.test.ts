@@ -45,6 +45,7 @@ describe('effective chat policy', () => {
       replySignature: '',
       contextMessages: 0,
       prefixes: [],
+      routes: [],
       triggerOnAtMe: false,
       triggerOnSelfMention: false,
       atMeAllowedSenders: [],

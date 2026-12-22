@@ -27,6 +27,11 @@ export interface ExecutorTarget {
   projectId?: string;
 }
 
+export interface TriggerRoute {
+  prefix: string;
+  executor: ExecutorTarget;
+}
+
 export interface ChatPolicy {
   delivery: DeliveryMode;
   streamMode: StreamMode;
@@ -39,6 +44,7 @@ export interface ChatPolicy {
   replySignature: string;
   contextMessages: number;
   prefixes: string[];
+  routes: TriggerRoute[];
   triggerOnAtMe: boolean;
   triggerOnSelfMention: boolean;
   atMeAllowedSenders: string[];
@@ -228,6 +234,70 @@ export function parseExecutor(raw: string | undefined): ExecutorTarget | undefin
   } catch {
     return undefined;
   }
+}
+
+const ROUTE_WORD_END = /[A-Za-z0-9_]$/;
+const RESERVED_ROUTE_PREFIXES = new Set(['/stop', '/停止', '/停', '/new', '/status']);
+export const MAX_TRIGGER_ROUTES = 32;
+
+export function routePrefixKey(prefix: string): string {
+  const trimmed = prefix.trim();
+  return ROUTE_WORD_END.test(trimmed) ? trimmed.toLowerCase() : trimmed;
+}
+
+export function validateRoutePrefix(raw: string): { ok: true; prefix: string } | { ok: false; zh: string; en: string } {
+  const prefix = raw.trim();
+  if (!prefix || prefix.length > 32) {
+    return { ok: false, zh: '前缀需为 1–32 个字符', en: 'Prefix must be 1–32 characters' };
+  }
+  if (/\s/.test(prefix)) {
+    return { ok: false, zh: '前缀不能包含空格', en: 'Prefix cannot contain spaces' };
+  }
+  if (prefix === '/' || RESERVED_ROUTE_PREFIXES.has(prefix.toLowerCase())) {
+    return { ok: false, zh: `${prefix} 为内置命令，请换一个前缀`, en: `${prefix} is a built-in command; choose another prefix` };
+  }
+  return { ok: true, prefix };
+}
+
+export function normalizeTriggerRoutes(value: unknown): TriggerRoute[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const out: TriggerRoute[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rawPrefix = (item as { prefix?: unknown }).prefix;
+    if (typeof rawPrefix !== 'string') continue;
+    const checked = validateRoutePrefix(rawPrefix);
+    if (!checked.ok) continue;
+    const key = routePrefixKey(checked.prefix);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const executor = normalizeExecutorTarget((item as { executor?: unknown }).executor) ?? {};
+    out.push({ prefix: checked.prefix, executor });
+    if (out.length >= MAX_TRIGGER_ROUTES) break;
+  }
+  return out;
+}
+
+export function mergeTriggerRoutes(base: readonly TriggerRoute[] | undefined, override?: readonly TriggerRoute[]): TriggerRoute[] {
+  if (!base?.length && !override?.length) return [];
+  const order: string[] = [];
+  const byKey = new Map<string, TriggerRoute>();
+  for (const list of [base ?? [], override ?? []]) {
+    for (const route of list) {
+      const key = routePrefixKey(route.prefix);
+      if (!key) continue;
+      if (!byKey.has(key)) order.push(key);
+      byKey.set(key, route);
+    }
+  }
+  return order.map(key => byKey.get(key)!);
+}
+
+export function findTriggerRoute(prefix: string, routes: readonly TriggerRoute[] | undefined): TriggerRoute | undefined {
+  if (!prefix || !routes?.length) return undefined;
+  const key = routePrefixKey(prefix);
+  return routes.find(route => routePrefixKey(route.prefix) === key);
 }
 
 export function isStreamMode(value: unknown): value is StreamMode {
