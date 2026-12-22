@@ -342,7 +342,7 @@ export class QrLoginSession {
     this.jar = input.jar;
     this.flowKey = input.flowKey;
     this.qrContent = JSON.stringify({ qrlogin: { token: input.token } });
-    this.loginPageUrl = `${input.region.accountsOrigin}/accounts/page/login?app_id=1`;
+    this.loginPageUrl = `${input.region.accountsOrigin}/accounts/page/login?app_id=1&redirect_uri=${encodeURIComponent(input.region.qrRedirectUri)}`;
     this.startedAt = Date.now();
   }
 

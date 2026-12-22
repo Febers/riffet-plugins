@@ -522,7 +522,6 @@ export class TwinEngine {
     const session = await QrLoginSession.create({ region });
     return {
       kind: 'device-flow',
-      verificationUri: session.loginPageUrl,
       qrText: session.qrContent,
       intervalMs: 2_000,
       expiresAt: Date.now() + QR_FLOW_TTL_MS,
@@ -550,7 +549,7 @@ export class TwinEngine {
           return { kind: 'failed', message: error instanceof Error ? error.message : String(error) };
         }
       },
-    };
+    } as DeviceFlow;
   }
 
   async importWebCookie(cookie: string): Promise<LarkWebCredentials> {
