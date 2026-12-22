@@ -1,0 +1,175 @@
+{
+  "id": "febers.lark-twin",
+  "vendor": "febers",
+  "name": "lark-twin",
+  "version": "1.0.0",
+  "icon": { "svg": "assets/feishu.svg" },
+  "apiVersion": 1,
+  "defaultEnabled": "auto",
+  "requiresTrustedHost": true,
+  "activation": [
+    "startup"
+  ],
+  "hostApi": {
+    "server": "^1",
+    "web": "^1"
+  },
+  "entries": {
+    "server": "server/index.mjs"
+  },
+  "title": {
+    "zh-Hans": "飞书替身",
+    "en": "Lark Twin"
+  },
+  "description": {
+    "zh-Hans": "通过飞书/Lark 网页协议在聊天中调用 Riffet 成员或 Agent，以本人身份回复或生成待审草稿。可按群设置触发条件、模型和发送方式。",
+    "en": "Run a Riffet member or agent from a Feishu or Lark chat over the web protocol. Set triggers, models and delivery per chat, then reply as yourself or review a draft in the Inbox."
+  },
+  "settings": [
+    {
+      "key": "enabled",
+      "label": "开启监听",
+      "kind": "text"
+    },
+    {
+      "key": "webRegion",
+      "label": "网页版站点",
+      "kind": "text"
+    },
+    {
+      "key": "webCookie",
+      "label": "飞书网页版 Cookie",
+      "kind": "secret"
+    },
+    {
+      "key": "executorType",
+      "label": "执行方式",
+      "kind": "text"
+    },
+    {
+      "key": "memberId",
+      "label": "团队成员",
+      "kind": "text"
+    },
+    {
+      "key": "backendId",
+      "label": "Agent",
+      "kind": "text"
+    },
+    {
+      "key": "agentTarget",
+      "label": "Agent 与模型",
+      "kind": "text"
+    },
+    {
+      "key": "executor",
+      "label": "执行者",
+      "kind": "text"
+    },
+    {
+      "key": "memberModel",
+      "label": "覆盖成员模型",
+      "kind": "text"
+    },
+    {
+      "key": "memberModelMode",
+      "label": "成员模型来源",
+      "kind": "text"
+    },
+    {
+      "key": "projectId",
+      "label": "目标项目",
+      "kind": "text"
+    },
+    {
+      "key": "sessionStrategy",
+      "label": "上下文复用",
+      "kind": "text"
+    },
+    {
+      "key": "customPrompt",
+      "label": "自定义 Prompt",
+      "kind": "text"
+    },
+    {
+      "key": "prefixes",
+      "label": "触发前缀",
+      "kind": "text"
+    },
+    {
+      "key": "listenScope",
+      "label": "监听范围",
+      "kind": "text"
+    },
+    {
+      "key": "recentChatLimit",
+      "label": "最近活跃群数量",
+      "kind": "text"
+    },
+    {
+      "key": "defaultDelivery",
+      "label": "群聊默认发送方式",
+      "kind": "text"
+    },
+    {
+      "key": "streaming",
+      "label": "流式更新",
+      "kind": "text"
+    },
+    {
+      "key": "streamMode",
+      "label": "流式更新",
+      "kind": "text"
+    },
+    {
+      "key": "triggerOnAtMe",
+      "label": "@我时拟草稿",
+      "kind": "text"
+    },
+    {
+      "key": "triggerOnSelfMention",
+      "label": "自 @自己 触发",
+      "kind": "text"
+    },
+    {
+      "key": "atMeAllowedSenders",
+      "label": "@我触发名单",
+      "kind": "text"
+    },
+    {
+      "key": "replyStyle",
+      "label": "回复方式",
+      "kind": "text"
+    },
+    {
+      "key": "directMessageAutoSend",
+      "label": "私聊直接发送",
+      "kind": "text"
+    },
+    {
+      "key": "contextMessages",
+      "label": "附带上下文条数",
+      "kind": "text"
+    },
+    {
+      "key": "replySignature",
+      "label": "回复尾注签名",
+      "kind": "text"
+    }
+  ],
+  "contributes": {
+    "actions": [
+      {
+        "id": "web-qr-login",
+        "label": "飞书网页扫码登录",
+        "kind": "device-flow"
+      }
+    ],
+    "page": {
+      "title": {
+        "zh-Hans": "飞书替身",
+        "en": "Lark Twin"
+      }
+    }
+  }
+}

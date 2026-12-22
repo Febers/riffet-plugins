@@ -1,0 +1,24 @@
+{
+  "name": "febers-riffet-plugins",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "riffet": {
+    "hostVersion": "0.16.0"
+  },
+  "engines": {
+    "node": ">=24.19.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test plugins/**/*.test.ts",
+    "check": "node scripts/check-plugins.mjs --all"
+  },
+  "devDependencies": {
+    "@riffet/contracts": "https://github.com/riffable/riffet/releases/download/v0.16.0/riffet-contracts-0.6.0.tgz",
+    "@riffet/plugin-api": "https://github.com/riffable/riffet/releases/download/v0.16.0/riffet-plugin-api-1.0.0.tgz",
+    "@types/node": "^24.0.0",
+    "tsx": "4.20.3",
+    "typescript": "5.8.3"
+  }
+}

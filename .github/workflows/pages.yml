@@ -1,0 +1,56 @@
+name: Publish Plugin Source
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install released Riffet CLI
+        run: |
+          host_version="$(node -p "require('./package.json').riffet.hostVersion")"
+          npm install --global "https://github.com/riffable/riffet/releases/download/v${host_version}/riffet-${host_version}.tgz"
+          riffet-server --version
+      - name: Validate plugins
+        run: node scripts/check-plugins.mjs --all --riffet riffet-server
+      - name: Build plugin index
+        run: |
+          riffet-server plugin index build registry \
+            --out dist-site \
+            --name "Febers Plugins" \
+            --published https://febers.github.io/riffet-plugins/index.json
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist-site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

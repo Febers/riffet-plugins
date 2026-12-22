@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install released Riffet CLI
+        run: |
+          host_version="$(node -p "require('./package.json').riffet.hostVersion")"
+          npm install --global "https://github.com/riffable/riffet/releases/download/v${host_version}/riffet-${host_version}.tgz"
+          riffet-server --version
+      - name: Check plugins
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ "$EVENT_NAME" = pull_request ]; then
+            node scripts/check-plugins.mjs --changed-base "origin/${BASE_REF}" --riffet riffet-server
+          else
+            node scripts/check-plugins.mjs --all --riffet riffet-server
+          fi
