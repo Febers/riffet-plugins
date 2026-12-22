@@ -382,13 +382,29 @@ export function decodeChattersResponse(payload: Buffer): LarkChatterInfo[] {
   return out;
 }
 
-export function encodePullFeedCardsRequest(): Buffer {
-  return new ProtoWriter().varint(1, 1).varint(2, 1).varint(4, 100).finish();
+export function encodePullFeedCardsRequest(options: { box?: 1 | 2; cursor?: string; count?: number } = {}): Buffer {
+  const box = options.box ?? 1;
+  const count = Math.max(1, Math.min(100, Math.floor(options.count ?? 100)));
+  const cursor = options.cursor?.trim();
+  const writer = new ProtoWriter().varint(1, box);
+  if (cursor && /^\d+$/.test(cursor) && cursor !== '0') {
+    writer.varint(2, 2).varint(3, BigInt(cursor));
+  } else {
+    writer.varint(2, 1);
+  }
+  return writer.varint(4, count).finish();
 }
 
-export function decodeFeedCardsResponse(payload: Buffer): LarkFeedCard[] {
+export interface DecodedFeedCardsPage {
+  cards: LarkFeedCard[];
+  inlineChats: LarkChatInfo[];
+  nextCursor: string;
+}
+
+export function decodeFeedCardsPage(payload: Buffer): DecodedFeedCardsPage {
   const r = new ProtoReader(payload);
-  const out: LarkFeedCard[] = [];
+  const cards: LarkFeedCard[] = [];
+  let nextCursor = '';
   while (!r.done) {
     const tag = r.readTag();
     if (!tag) break;
@@ -404,12 +420,18 @@ export function decodeFeedCardsResponse(payload: Buffer): LarkFeedCard[] {
         else if (ct.field === 5 && ct.wire === WIRE_VARINT) card.parentCardId = cardReader.readSignedInt64String();
         else cardReader.skip(ct.wire);
       }
-      if (card.id) out.push(card);
+      if (card.id) cards.push(card);
+    } else if (tag.field === 4 && tag.wire === WIRE_VARINT) {
+      nextCursor = r.readSignedInt64String();
     } else {
       r.skip(tag.wire);
     }
   }
-  return out;
+  return { cards, inlineChats: decodeChatsResponse(payload), nextCursor };
+}
+
+export function decodeFeedCardsResponse(payload: Buffer): LarkFeedCard[] {
+  return decodeFeedCardsPage(payload).cards;
 }
 
 const TAG = {

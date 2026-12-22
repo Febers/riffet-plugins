@@ -35,7 +35,7 @@ const MAX_SEEN_IDS = 4000;
 const MAX_SENT_IDS = 2000;
 const MAX_SENT_CIDS = 1000;
 const MAX_DRAFTS = 40;
-const MAX_RECENT_CHATS = 100;
+const MAX_RECENT_CHATS = 200;
 const MAX_THREAD_SESSIONS = 300;
 const MAX_CHAT_NAMES = 500;
 const MAX_CHAT_NAME_HISTORY = 8;
@@ -616,8 +616,21 @@ export class TwinStore {
     if (changed) this.scheduleSave();
   }
 
-  setRecentChats(chats: LarkChatSummary[]): void {
-    const recent = chats.slice(0, MAX_RECENT_CHATS);
+  setRecentChats(chats: LarkChatSummary[], options: { replace?: boolean } = {}): void {
+    const byKey = new Map<string, LarkChatSummary>();
+    const add = (chat: LarkChatSummary) => {
+      const key = chat.openChatId || chat.chatId;
+      if (!key || byKey.has(key)) return;
+      byKey.set(key, chat);
+    };
+    for (const chat of chats) add(chat);
+    if (!options.replace) {
+      for (const chat of this.recentChatsList) {
+        if (byKey.size >= MAX_RECENT_CHATS) break;
+        add(chat);
+      }
+    }
+    const recent = [...byKey.values()].slice(0, MAX_RECENT_CHATS);
     if (isDeepStrictEqual(this.recentChatsList, recent)) return;
     this.recentChatsList = recent;
     for (const chat of this.recentChatsList) this.indexChatName(chat);

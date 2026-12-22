@@ -4,8 +4,9 @@ import type { LarkWebCredentials } from './web/auth.js';
 import { LarkProtocolClient, LarkProtocolError, type LarkAvailableChat, type LarkProtocolStatus } from './web/client.js';
 import type { LarkChatInfo, LarkIncomingMessage } from './web/proto.js';
 
-const MAX_CACHE_ENTRIES = 500;
+const MAX_CACHE_ENTRIES = 2000;
 const BACKFILL_INTERVAL_MS = 30_000;
+const DEEP_SEARCH_CACHE_TTL_MS = 60_000;
 
 function toIsoTime(ts: number): string {
   if (!Number.isFinite(ts) || ts <= 0) return '';
@@ -59,6 +60,7 @@ export class LarkWebTransport implements LarkUserTransport {
   private backfillTimer?: ReturnType<typeof setInterval>;
   private backfillInFlight = false;
   private lastBackfillAt = 0;
+  private lastDeepScanAt = 0;
   private pushRunning = false;
   private wsStatus: LarkProtocolStatus = { state: 'reconnecting' };
 
@@ -90,27 +92,65 @@ export class LarkWebTransport implements LarkUserTransport {
     };
   }
 
-  async listActiveChats(limit: number): Promise<LarkChatSummary[]> {
-    const chats: LarkAvailableChat[] = await this.client.listChats();
+  private cacheChats(chats: readonly LarkAvailableChat[]): void {
     for (const chat of chats) {
       const prev = this.chatCache.get(chat.id);
       const mergedPos = Math.max(prev?.lastMessagePosition ?? 0, chat.lastMessagePosition);
       setBounded(this.chatCache, chat.id, { ...chat, lastMessagePosition: mergedPos });
     }
-    return chats.slice(0, Math.max(1, limit)).map(toChatSummary);
+  }
+
+  async listActiveChats(limit: number): Promise<LarkChatSummary[]> {
+    const cap = Math.max(1, Math.floor(limit));
+    const maxInboxPages = cap > 100 ? Math.min(5, Math.ceil(cap / 90)) : 1;
+    const maxDonePages = cap > 100 ? 1 : 0;
+    const chats: LarkAvailableChat[] = await this.client.listChats({
+      maxInboxPages,
+      maxDonePages,
+      maxChats: cap,
+      deadlineMs: 6_000,
+    });
+    this.cacheChats(chats);
+    return chats.slice(0, cap).map(toChatSummary);
   }
 
   async searchChats(query: string): Promise<LarkChatSummary[]> {
     const keyword = query.trim().toLowerCase();
     if (!keyword) return [];
-    const active = await this.listActiveChats(100);
-    const byKey = new Map<string, LarkChatSummary>();
-    for (const chat of [...active, ...[...this.chatCache.values()].map(toChatSummary)]) {
-      if (!chat.name.toLowerCase().includes(keyword)) continue;
-      const key = chat.openChatId || chat.chatId;
-      if (!byKey.has(key)) byKey.set(key, chat);
+
+    const collectMatches = (extra: readonly LarkAvailableChat[] = []): LarkChatSummary[] => {
+      const byKey = new Map<string, LarkChatSummary>();
+      for (const chat of [...extra.map(toChatSummary), ...[...this.chatCache.values()].map(toChatSummary)]) {
+        if (!chat.name.toLowerCase().includes(keyword)) continue;
+        const key = chat.openChatId || chat.chatId;
+        if (!byKey.has(key)) byKey.set(key, chat);
+      }
+      return [...byKey.values()];
+    };
+
+    const hasExact = (list: readonly LarkChatSummary[]) =>
+      list.some(chat => chat.name.trim().toLowerCase() === keyword);
+
+    // 1. Check first page + memory cache first for instant response on active chats.
+    const firstPage = await this.client.listChats({ maxInboxPages: 1, maxDonePages: 0, maxChats: 100 });
+    this.cacheChats(firstPage);
+    const quickMatches = collectMatches(firstPage);
+    if (hasExact(quickMatches) || (quickMatches.length > 0 && Date.now() - this.lastDeepScanAt < DEEP_SEARCH_CACHE_TTL_MS)) {
+      return quickMatches;
     }
-    return [...byKey.values()];
+
+    // 2. Paginate deeply through inbox (up to ~1000 chats) and completed/done box (up to ~300 chats),
+    // stopping early as soon as an exact name match is discovered.
+    const deep = await this.client.listChats({
+      maxInboxPages: 10,
+      maxDonePages: 3,
+      maxChats: 1_300,
+      deadlineMs: 7_500,
+      stopWhen: pageChats => pageChats.some(chat => chat.name.trim().toLowerCase() === keyword),
+    });
+    this.cacheChats(deep);
+    if (deep.length >= 200) this.lastDeepScanAt = Date.now();
+    return collectMatches(deep);
   }
 
   async getChatInfo(chatId: string): Promise<LarkChatSummary | undefined> {

@@ -354,6 +354,11 @@ export class TwinEngine {
         if (status.state === 'connected') {
           this.webLastSyncAt = new Date().toISOString();
           this.host.logger?.info(`lark-twin web socket connected as ${this.webCredentials?.account.name ?? ''}`);
+          if (this.store.recentChats().length < 150) {
+            void transport.listActiveChats(200).then(chats => {
+              if (this.webTransport === transport) this.store.setRecentChats(chats);
+            }).catch(() => undefined);
+          }
         } else if (status.error) {
           this.host.logger?.warn(`lark-twin web socket ${status.state}: ${status.error}`);
         }
@@ -409,8 +414,8 @@ export class TwinEngine {
     }
     try {
       const transport = this.transport(settings.webRegion);
-      const [self, chats] = await Promise.all([transport.whoami(), transport.listActiveChats(100)]);
-      this.store.setRecentChats(chats);
+      const [self, chats] = await Promise.all([transport.whoami(), transport.listActiveChats(200)]);
+      this.store.setRecentChats(chats, { replace: true });
       this.webLastSyncAt = new Date().toISOString();
       return { self, chats };
     } catch (error) {
@@ -603,8 +608,8 @@ export class TwinEngine {
     this.reconcileMode();
     try {
       const transport = this.ensureWebTransport(creds.region);
-      const chats = await transport.listActiveChats(100);
-      this.store.setRecentChats(chats);
+      const chats = await transport.listActiveChats(200);
+      this.store.setRecentChats(chats, { replace: true });
       this.webLastSyncAt = new Date().toISOString();
       await this.resolveUnknownChatNames(1_500);
     } catch {

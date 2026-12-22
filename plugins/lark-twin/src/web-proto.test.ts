@@ -9,6 +9,7 @@ import { markdownToRichText, RICH_TAG } from './transport/web/markdown.js';
 import {
   decodeChatsResponse,
   decodeEditMessageResponse,
+  decodeFeedCardsPage,
   decodeFrame,
   decodePacket,
   decodePushMessages,
@@ -20,11 +21,13 @@ import {
   encodeEditMessageRequest,
   encodeFrame,
   encodePacket,
+  encodePullFeedCardsRequest,
   encodePutMessageRequest,
   encodePutReactionRequest,
   encodeRecallMessageRequest,
   generateRequestCid,
 } from './transport/web/proto.js';
+import { LarkProtocolClient } from './transport/web/client.js';
 import { getRegion } from './transport/web/region.js';
 import { TransportError } from './transport/types.js';
 import { ProtoReader, ProtoWriter, WIRE_BYTES, WIRE_VARINT } from './transport/web/wire.js';
@@ -516,5 +519,96 @@ describe('security and policy regressions from review', () => {
     });
     assert.equal(creds.appKey, '5f45da0e6c7a17dcba80494ef0ab9b21');
     assert.equal(creds.cookies.session, 'primary-sess');
+  });
+
+  it('paginates CMD_PULL_FEED across inbox and done boxes using inline chat entities and stops early on exact match', async () => {
+    const buildFeedPage = (items: Array<{ id: string; name: string; updateTime: number }>, nextCursor?: number): Buffer => {
+      const w = new ProtoWriter();
+      for (const item of items) {
+        w.message(1, entry => {
+          entry.string(1, item.id).message(2, chat => {
+            chat.string(1, item.id).varint(2, 2).string(4, item.name).varint(12, 10);
+          });
+        });
+        w.message(3, card => {
+          card.string(1, item.id).varint(2, 1).varint(3, item.updateTime);
+        });
+      }
+      if (nextCursor !== undefined) w.varint(4, nextCursor);
+      return w.finish();
+    };
+
+    const req1 = encodePullFeedCardsRequest({ box: 1, count: 100 });
+    const req2 = encodePullFeedCardsRequest({ box: 1, cursor: '1700000100', count: 100 });
+    assert.notDeepEqual(req1, req2);
+
+    const decoded = decodeFeedCardsPage(buildFeedPage([{ id: '101', name: '第一页群', updateTime: 1700000200 }], 1700000100));
+    assert.equal(decoded.nextCursor, '1700000100');
+    assert.equal(decoded.inlineChats[0]?.name, '第一页群');
+
+    const seenRequests: Array<{ box: number; getType: number; cursor: string }> = [];
+    const fetcher: typeof fetch = async (_input, init) => {
+      const packet = decodePacket(Buffer.from(init?.body as Uint8Array));
+      assert.equal(packet.cmd, 1000);
+      const r = new ProtoReader(packet.payload ?? Buffer.alloc(0));
+      let box = 0;
+      let getType = 0;
+      let cursor = '';
+      while (!r.done) {
+        const tag = r.readTag();
+        if (!tag) break;
+        if (tag.field === 1 && tag.wire === WIRE_VARINT) box = r.readInt32();
+        else if (tag.field === 2 && tag.wire === WIRE_VARINT) getType = r.readInt32();
+        else if (tag.field === 3 && tag.wire === WIRE_VARINT) cursor = r.readSignedInt64String();
+        else r.skip(tag.wire);
+      }
+      seenRequests.push({ box, getType, cursor });
+      let responsePayload: Buffer;
+      if (box === 1 && getType === 1) {
+        responsePayload = buildFeedPage([{ id: '101', name: '活跃群 A', updateTime: 1700000200 }], 1700000100);
+      } else if (box === 1 && cursor === '1700000100') {
+        responsePayload = buildFeedPage([{ id: '102', name: '沉底群 B', updateTime: 1700000050 }], 1700000050);
+      } else if (box === 2) {
+        responsePayload = buildFeedPage([{ id: '201', name: '已完成测试群', updateTime: 1690000000 }], 0);
+      } else {
+        responsePayload = buildFeedPage([], 0);
+      }
+      const wrapped = encodePacket({
+        sid: packet.sid,
+        payloadType: 1,
+        cmd: 1000,
+        status: 0,
+        payload: responsePayload,
+      });
+      return new Response(new Uint8Array(wrapped), { status: 200 });
+    };
+
+    const client = new LarkProtocolClient({
+      credentials: {
+        region: 'feishu',
+        cookies: { session: 'sess', swp_csrf_token: 'csrf' },
+        savedAt: Date.now(),
+        deviceId: 'dev-1',
+        appKey: 'app',
+        userId: 'u1',
+        csrfToken: 'csrf',
+        webAppId: '1161',
+        account: { userId: 'u1', name: '示例用户' },
+      },
+      fetcher,
+    });
+
+    const all = await client.listChats({ maxInboxPages: 2, maxDonePages: 1, maxChats: 50 });
+    assert.deepEqual(all.map(chat => chat.name), ['活跃群 A', '沉底群 B', '已完成测试群']);
+    assert.equal(seenRequests.length, 3);
+
+    seenRequests.length = 0;
+    const stopped = await client.listChats({
+      maxInboxPages: 5,
+      maxDonePages: 2,
+      stopWhen: pageChats => pageChats.some(chat => chat.name === '沉底群 B'),
+    });
+    assert.equal(seenRequests.length, 2);
+    assert.ok(stopped.some(chat => chat.name === '沉底群 B'));
   });
 });

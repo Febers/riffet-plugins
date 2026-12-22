@@ -4,7 +4,7 @@ import {
   decodeChatsResponse,
   decodeChattersResponse,
   decodeEditMessageResponse,
-  decodeFeedCardsResponse,
+  decodeFeedCardsPage,
   decodeFrame,
   decodePacket,
   decodePullMessagesByIdsResponse,
@@ -364,20 +364,82 @@ export class LarkProtocolClient {
     };
   }
 
-  async listChats(): Promise<LarkAvailableChat[]> {
-    const cardsPayload = await this.gatewayRequest(CMD_PULL_FEED, encodePullFeedCardsRequest());
-    const cards = decodeFeedCardsResponse(cardsPayload)
-      .filter(card => card.type === 1 && card.id)
-      .slice(0, 100);
-    if (!cards.length) return [];
-    const updateTimes = new Map(cards.map(card => [card.id, card.updateTime]));
-    const chatsPayload = await this.gatewayRequest(
-      CMD_PULL_CHATS,
-      encodePullChatsRequest([...new Set(cards.map(card => card.id))]),
-    );
-    return decodeChatsResponse(chatsPayload)
-      .map(chat => ({ ...chat, updateTime: updateTimes.get(chat.id) ?? 0 }))
-      .sort((a, b) => b.updateTime - a.updateTime);
+  async listChats(options: {
+    maxInboxPages?: number;
+    maxDonePages?: number;
+    maxChats?: number;
+    deadlineMs?: number;
+    stopWhen?: (chats: readonly LarkAvailableChat[]) => boolean;
+  } = {}): Promise<LarkAvailableChat[]> {
+    const maxInboxPages = Math.max(1, Math.floor(options.maxInboxPages ?? 1));
+    const maxDonePages = Math.max(0, Math.floor(options.maxDonePages ?? 0));
+    const maxChats = Math.max(1, Math.floor(options.maxChats ?? maxInboxPages * 100 + maxDonePages * 100));
+    const deadline = options.deadlineMs ? Date.now() + options.deadlineMs : Number.POSITIVE_INFINITY;
+
+    const byId = new Map<string, LarkAvailableChat>();
+    const boxes: Array<{ box: 1 | 2; maxPages: number }> = [
+      { box: 1, maxPages: maxInboxPages },
+      ...(maxDonePages > 0 ? [{ box: 2 as const, maxPages: maxDonePages }] : []),
+    ];
+
+    let stopped = false;
+    for (const { box, maxPages } of boxes) {
+      if (stopped || byId.size >= maxChats || Date.now() >= deadline) break;
+      let cursor: string | undefined;
+      for (let page = 0; page < maxPages; page++) {
+        if (byId.size >= maxChats || Date.now() >= deadline) break;
+        let payload: Buffer;
+        try {
+          payload = await this.gatewayRequest(CMD_PULL_FEED, encodePullFeedCardsRequest({ box, cursor, count: 100 }));
+        } catch (error) {
+          // Box 2 (Done) or later pages failing must not discard already-fetched inbox chats.
+          if (box === 1 && page === 0) throw error;
+          break;
+        }
+        const decoded = decodeFeedCardsPage(payload);
+        const cards = decoded.cards.filter(card => card.type === 1 && card.id);
+        const updateTimes = new Map(cards.map(card => [card.id, card.updateTime]));
+        const inlineById = new Map(decoded.inlineChats.map(chat => [chat.id, chat]));
+        const missingIds = [...new Set(cards.map(card => card.id))].filter(id => !inlineById.has(id));
+        if (missingIds.length) {
+          const pulled = await this.gatewayRequest(CMD_PULL_CHATS, encodePullChatsRequest(missingIds))
+            .then(decodeChatsResponse)
+            .catch(() => [] as LarkChatInfo[]);
+          for (const chat of pulled) inlineById.set(chat.id, chat);
+        }
+
+        const pageAdded: LarkAvailableChat[] = [];
+        for (const chat of inlineById.values()) {
+          const entry: LarkAvailableChat = { ...chat, updateTime: updateTimes.get(chat.id) ?? 0 };
+          const prev = byId.get(chat.id);
+          if (!prev) {
+            byId.set(chat.id, entry);
+            pageAdded.push(entry);
+          } else if (entry.updateTime > prev.updateTime || entry.lastMessagePosition > prev.lastMessagePosition) {
+            byId.set(chat.id, {
+              ...prev,
+              ...entry,
+              updateTime: Math.max(prev.updateTime, entry.updateTime),
+              lastMessagePosition: Math.max(prev.lastMessagePosition, entry.lastMessagePosition),
+            });
+          }
+        }
+
+        if (pageAdded.length > 0 && options.stopWhen?.(pageAdded)) {
+          stopped = true;
+          break;
+        }
+        const nextCursor = decoded.nextCursor;
+        if (!nextCursor || nextCursor === '0' || nextCursor === cursor || cards.length === 0 || pageAdded.length === 0) {
+          break;
+        }
+        cursor = nextCursor;
+      }
+    }
+
+    return [...byId.values()]
+      .sort((a, b) => b.updateTime - a.updateTime)
+      .slice(0, maxChats);
   }
 
   async history(chatId: string, beforePosition: number, limit: number): Promise<LarkIncomingMessage[]> {
