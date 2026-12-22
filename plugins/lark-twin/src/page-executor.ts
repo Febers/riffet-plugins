@@ -59,19 +59,44 @@ export function projectOptions(projects: readonly PluginAgentProjectSummary[], e
 
 
 const BACKEND_CACHE_TTL_MS = 30_000;
+const BACKEND_READ_DEADLINE_MS = 1_500;
 
-/** The host's Agent list, read at most every 30 seconds unless forced; one read in flight at a time. */
-export function createBackendCache(host: PluginHost): (force?: boolean) => Promise<PluginAgentBackendSummary[]> {
+function withDeadline<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<T>(resolve => {
+    timer = setTimeout(() => resolve(fallback), ms);
+    timer.unref?.();
+  });
+  return Promise.race([work, timeout]).finally(() => { if (timer) clearTimeout(timer); });
+}
+
+/**
+ * The host's Agent list, read at most every 30 seconds unless forced; one read in flight at a time.
+ * Serves stale results immediately while refreshing in the background, and bounds any cold wait so
+ * a slow third-party Agent probe on the host never stalls this plugin's page.
+ */
+export function createBackendCache(
+  host: PluginHost,
+  options: { ttlMs?: number; deadlineMs?: number } = {},
+): (force?: boolean) => Promise<PluginAgentBackendSummary[]> {
+  const ttlMs = options.ttlMs ?? BACKEND_CACHE_TTL_MS;
+  const deadlineMs = options.deadlineMs ?? BACKEND_READ_DEADLINE_MS;
   let cache: { at: number; items: PluginAgentBackendSummary[] } | undefined;
   let inFlight: Promise<PluginAgentBackendSummary[]> | undefined;
-  return (force = false) => {
-    const { agents } = host;
-    if (!agents) return Promise.resolve([]);
-    if (!force && cache && Date.now() - cache.at < BACKEND_CACHE_TTL_MS) return Promise.resolve(cache.items);
+  const startFetch = (agents: NonNullable<PluginHost['agents']>): Promise<PluginAgentBackendSummary[]> => {
     inFlight ??= Promise.resolve().then(() => agents.listBackends())
       .then(items => { cache = { at: Date.now(), items }; return items; })
       .catch(() => cache?.items ?? [])
       .finally(() => { inFlight = undefined; });
     return inFlight;
+  };
+  return (force = false) => {
+    const { agents } = host;
+    if (!agents) return Promise.resolve([]);
+    if (!force && cache) {
+      if (Date.now() - cache.at >= ttlMs) void startFetch(agents);
+      return Promise.resolve(cache.items);
+    }
+    return withDeadline(startFetch(agents), deadlineMs, cache?.items ?? []);
   };
 }
