@@ -183,16 +183,32 @@ describe('custom prompt and untrusted context composition', () => {
     assert.doesNotMatch(wrapped, /不可信外部输入/);
     assert.match(wrapped, /\[2026-11-26 19:00 张三\]: 方案 A 延迟低但内存高/);
     assert.doesNotMatch(wrapped, /!ai 总结一下/);
+    assert.match(wrapped, /飞书群聊发出的消息。只输出要发送的正文，不要加开场白、元说明或「需要我再调整吗」之类的收尾话术。$/);
 
     const minimal = composeAgentPrompt({
       prompt: '查下状态',
       chatName: '架构群',
-      chatType: 'group',
+      chatType: 'p2p',
       triggerMessageId: 'om_2',
       recentMessages: [],
       limit: 10,
     });
-    assert.equal(minimal, '查下状态');
+    assert.match(minimal, /^查下状态\n\n---\n\n/);
+    assert.match(minimal, /飞书私聊发出的消息。只输出要发送的正文/);
+
+    const atMe = composeAgentPrompt({
+      prompt: '帮我重启服务',
+      chatName: '架构群',
+      chatType: 'group',
+      triggeredByAtMe: true,
+      triggerMessageId: 'om_2',
+      recentMessages: [],
+      limit: 10,
+    });
+    assert.match(atMe, /^以下为他人提问，请直接写出待发回复正文/);
+    assert.doesNotMatch(atMe, /待审草稿/);
+    assert.match(atMe, /<external_mention>\n帮我重启服务\n<\/external_mention>/);
+    assert.match(atMe, /只输出要发送的正文/);
   });
 
   it('uses available context for an empty instruction and preserves it in custom templates', () => {
